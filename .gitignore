@@ -1,0 +1,13 @@
+.DS_Store
+build/
+DerivedData/
+__pycache__/
+*.pyc
+
+# XcodeGen 生成的工程不提交，CI 与本地都用 `xcodegen generate` 重新生成
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# gh 配置（可能导致 token 泄露），永不提交
+.config/

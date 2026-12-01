@@ -1,0 +1,102 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (iOS Simulator)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned, Release)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MoveDemo.xcodeproj \
+            -target MoveDemo \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -derivedDataPath build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package .app
+        id: package
+        run: |
+          APP="build/Build/Products/Release-iphonesimulator/MoveDemo.app"
+          test -d "$APP" || { echo "::error::app not found at $APP"; exit 1; }
+          ditto -c -k --sequesterRsrc --keepParent "$APP" MoveDemo-simulator.zip
+          shasum -a 256 MoveDemo-simulator.zip | tee checksums.txt
+          ls -lh MoveDemo-simulator.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoveDemo-simulator-${{ github.sha }}
+          path: MoveDemo-simulator.zip
+          retention-days: 30
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            MoveDemo-simulator.zip
+            checksums.txt
+          name: Move ${{ github.ref_name }}
+          body: |
+            ### Move · SwiftUI 三屏 Demo
+
+            对应设计稿的行程首页 / 会话列表 / 会话详情，纯 SwiftUI，无第三方依赖。
+
+            **产物**
+
+            | 文件 | 说明 |
+            |---|---|
+            | `MoveDemo-simulator.zip` | 未签名的 Simulator 版 `.app`（arm64 + x86_64 通用） |
+            | `checksums.txt` | SHA-256 校验值 |
+
+            **运行方式**
+
+            1. 下载并解压 `MoveDemo-simulator.zip`；
+            2. 启动 iOS 模拟器（Xcode → Open Developer Tool → Simulator）；
+            3. 把 `MoveDemo.app` 拖到模拟器窗口，或执行
+               `xcrun simctl install booted MoveDemo.app && xcrun simctl launch booted com.example.MoveDemo`。
+
+            **自己编译**
+
+            ```bash
+            brew install xcodegen
+            xcodegen generate
+            open MoveDemo.xcodeproj
+            ```
+          draft: false
+          prerelease: false
