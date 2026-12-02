@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: Build (iOS Simulator)
+    name: Build (device IPA + simulator app)
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,49 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build (unsigned, Release)
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---------- 1. 真机 IPA（未签名） ----------
+      - name: Build device app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MoveDemo.xcodeproj \
+            -target MoveDemo \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build-device" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="${{ steps.version.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA (unsigned)
+        run: |
+          APP="build-device/Release-iphoneos/MoveDemo.app"
+          test -d "$APP" || { echo "::error::device app not found at $APP"; exit 1; }
+
+          rm -rf Payload && mkdir Payload
+          ditto -rsrc "$APP" Payload/MoveDemo.app
+          rm -rf Payload/MoveDemo.app/_CodeSignature Payload/MoveDemo.app/embedded.mobileprovision
+
+          COPYFILE_DISABLE=1 zip -qry MoveDemo-unsigned.ipa Payload
+
+          unzip -l MoveDemo-unsigned.ipa | head -12
+          ls -lh MoveDemo-unsigned.ipa
+
+      # ---------- 2. 模拟器 .app（免签名，直接能跑） ----------
+      - name: Build simulator app (unsigned)
         run: |
           set -o pipefail
           xcodebuild \
@@ -42,26 +84,33 @@ jobs:
             -target MoveDemo \
             -configuration Release \
             -sdk iphonesimulator \
-            SYMROOT="$PWD/build" \
+            SYMROOT="$PWD/build-sim" \
             ARCHS="arm64 x86_64" \
             ONLY_ACTIVE_ARCH=NO \
+            MARKETING_VERSION="${{ steps.version.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Package .app
-        id: package
+      - name: Package simulator .app
         run: |
-          APP="build/Release-iphonesimulator/MoveDemo.app"
-          test -d "$APP" || { echo "::error::app not found at $APP"; exit 1; }
+          APP="build-sim/Release-iphonesimulator/MoveDemo.app"
+          test -d "$APP" || { echo "::error::simulator app not found at $APP"; exit 1; }
           ditto -c -k --sequesterRsrc --keepParent "$APP" MoveDemo-simulator.zip
-          shasum -a 256 MoveDemo-simulator.zip | tee checksums.txt
           ls -lh MoveDemo-simulator.zip
+
+      - name: Checksums
+        run: |
+          shasum -a 256 MoveDemo-unsigned.ipa MoveDemo-simulator.zip | tee checksums.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MoveDemo-simulator-${{ github.sha }}
-          path: MoveDemo-simulator.zip
+          name: MoveDemo-${{ github.sha }}
+          path: |
+            MoveDemo-unsigned.ipa
+            MoveDemo-simulator.zip
+            checksums.txt
           retention-days: 30
 
       - name: Publish release
@@ -69,29 +118,41 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            MoveDemo-unsigned.ipa
             MoveDemo-simulator.zip
             checksums.txt
           name: Move ${{ github.ref_name }}
           body: |
             ### Move · SwiftUI 三屏 Demo
 
-            对应设计稿的行程首页 / 会话列表 / 会话详情，纯 SwiftUI，无第三方依赖。
-
-            **产物**
-
             | 文件 | 说明 |
             |---|---|
-            | `MoveDemo-simulator.zip` | 未签名的 Simulator 版 `.app`（arm64 + x86_64 通用） |
+            | `MoveDemo-unsigned.ipa` | **未签名**真机包，arm64，iOS 17+，需自行重签后安装 |
+            | `MoveDemo-simulator.zip` | 未签名 Simulator 版 `.app`（arm64 + x86_64），拖进模拟器即可运行 |
             | `checksums.txt` | SHA-256 校验值 |
 
-            **运行方式**
+            #### IPA 怎么装
 
-            1. 下载并解压 `MoveDemo-simulator.zip`；
-            2. 启动 iOS 模拟器（Xcode → Open Developer Tool → Simulator）；
-            3. 把 `MoveDemo.app` 拖到模拟器窗口，或执行
-               `xcrun simctl install booted MoveDemo.app && xcrun simctl launch booted com.example.MoveDemo`。
+            这个 IPA **没有签名**（CI 里没有开发者证书），所以不能直接双击安装，要用自己的
+            Apple ID 或开发者证书重签：
 
-            **自己编译**
+            - **Mac**：Sideloadly、AltStore，或 `codesign` + `ios-deploy`
+            - **Windows**：Sideloadly、爱思助手等
+            - 免费 Apple ID 签名的有效期是 7 天，付费开发者账号是 1 年
+            - 需要 iOS 17.0 或更高
+
+            想要一步到位的签名 IPA：在仓库 Settings → Secrets 里配置
+            `BUILD_CERTIFICATE_BASE64` / `P12_PASSWORD` / `PROVISIONING_PROFILE_BASE64` /
+            `DEVELOPMENT_TEAM` / `PRODUCT_BUNDLE_IDENTIFIER`，工作流里加一步
+            `import-codesign-certs` 即可。
+
+            #### 模拟器运行
+
+            1. 解压 `MoveDemo-simulator.zip`；
+            2. 打开 Simulator；
+            3. `xcrun simctl install booted MoveDemo.app && xcrun simctl launch booted com.example.MoveDemo`。
+
+            #### 自己编译
 
             ```bash
             brew install xcodegen

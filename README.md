@@ -206,7 +206,7 @@ Text("Weekend ")
 | 触发 | 行为 |
 |---|---|
 | push 到 `main`、PR | macOS runner 上 `xcodegen generate` + `xcodebuild`，产物作为 Actions artifact 保留 30 天 |
-| push tag `v*` | 额外创建 GitHub Release，附 `MoveDemo-simulator.zip` 与 `checksums.txt` |
+| push tag `v*` | 额外创建 GitHub Release，附 `MoveDemo-unsigned.ipa`、`MoveDemo-simulator.zip`、`checksums.txt` |
 | 手动 dispatch | 只构建，不发布 |
 
 发版：
@@ -216,5 +216,11 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-产物是**未签名**的 Simulator 版 `.app`（arm64 + x86_64 通用），拖进模拟器即可运行；
-要在真机装需要自己用开发者证书重签。CI 里没有 `xcodeproj`，工程由 `xcodegen generate` 现场生成。
+产物有两份，都是**未签名**的（CI 里没有开发者证书）：
+
+- `MoveDemo-unsigned.ipa`：真机包，arm64，iOS 17+。结构就是标准的 `Payload/MoveDemo.app`，
+  但要用自己的 Apple ID / 开发者证书重签后才能装（Sideloadly、AltStore、爱思等）。
+- `MoveDemo-simulator.zip`：模拟器版 `.app`，arm64 + x86_64 通用，拖进模拟器即可运行。
+
+CI 里没有 `xcodeproj`，工程由 `xcodegen generate` 现场生成；版本号取自 tag
+（`v1.0.1` → `CFBundleShortVersionString=1.0.1`），build 号取自 `GITHUB_RUN_NUMBER`。
